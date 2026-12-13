@@ -1,0 +1,7 @@
+{
+  "type": "dragoncare:hunter_camp",
+  "biomes": "#dragoncare:has_structure/hunter_camp",
+  "step": "surface_structures",
+  "terrain_adaptation": "beard_thin",
+  "spawn_overrides": {}
+}

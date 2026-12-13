@@ -1,0 +1,14 @@
+{
+  "structures": [
+    {
+      "structure": "dragoncare:village_forge",
+      "weight": 1
+    }
+  ],
+  "placement": {
+    "type": "minecraft:random_spread",
+    "spacing": 1,
+    "separation": 0,
+    "salt": 746291853
+  }
+}

@@ -38,8 +38,5 @@ public final class WorldgenLifecycle {
     public static void onServerStopped(ServerStoppedEvent event) {
         LOG.debug("[DIAG] ServerStoppedEvent — clearing schematics & placer state");
         AddonSchematics.clear();
-        DragonHunterPlacer.clearStatic();
-        DragonHunterGuildPlacer.clearStatic();
-        VillageForgePlacer.clearCache();
     }
 }
