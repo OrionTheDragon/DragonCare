@@ -2,10 +2,13 @@ package com.dragoncare.worldgen;
 
 import net.minecraft.entity.Entity;
 import net.minecraft.nbt.NbtCompound;
-import net.minecraft.server.world.ServerWorld;
+import net.minecraft.block.BlockState;
+import net.minecraft.util.math.BlockBox;
+import net.minecraft.world.ServerWorldAccess;
 import net.minecraft.util.math.BlockPos;
 
 import java.util.Random;
+import java.util.function.Function;
 
 /**
  * Hook used by {@link ParsedSchematic#placeInWorld} to mutate block-entity NBT
@@ -26,7 +29,7 @@ public interface MarkerProcessor {
      * @param random       RNG to use for any random generation
      * @return the NBT to apply (typically the same {@code data} instance)
      */
-    NbtCompound process(ServerWorld world, NbtCompound data, BlockPos worldPos, Random random);
+    NbtCompound process(ServerWorldAccess world, NbtCompound data, BlockPos worldPos, Random random);
 
     /**
      * Inspect (and possibly mutate) a freshly-spawned entity. Called by
@@ -41,8 +44,11 @@ public interface MarkerProcessor {
      * @param entity the entity that was just spawned
      * @param random RNG to use for any random generation
      */
-    default void processEntity(ServerWorld world, Entity entity, Random random) {
+    default void processEntity(ServerWorldAccess world, Entity entity, Random random) {
         // no-op by default
+    }
+
+    default void setClip(BlockBox clip, Function<BlockPos, BlockState> plannedState) {
     }
 }
 

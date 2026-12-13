@@ -1,0 +1,7 @@
+{
+  "type": "dragoncare:guild",
+  "biomes": "#dragoncare:has_structure/guild",
+  "step": "surface_structures",
+  "terrain_adaptation": "beard_thin",
+  "spawn_overrides": {}
+}

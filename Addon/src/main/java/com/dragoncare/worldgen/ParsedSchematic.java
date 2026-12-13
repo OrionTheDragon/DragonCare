@@ -8,11 +8,14 @@ import net.minecraft.block.Blocks;
 import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.nbt.NbtElement;
+import net.minecraft.entity.Entity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.BlockMirror;
 import net.minecraft.util.BlockRotation;
 import net.minecraft.util.math.BlockBox;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.Heightmap;
+import net.minecraft.world.ServerWorldAccess;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -96,24 +99,59 @@ public final class ParsedSchematic {
      * @param random     RNG for processors / random states (unused for now, kept for API parity)
      * @return total world-aligned bounding box of placed blocks, or {@code null} if nothing was placed
      */
-    public BlockBox placeInWorld(ServerWorld world, BlockPos origin, BlockRotation rotation, Random random) {
+    public BlockBox placeInWorld(ServerWorldAccess world, BlockPos origin, BlockRotation rotation, Random random) {
         return placeInWorld(world, origin, rotation, random, null);
     }
 
     /**
-     * Same as {@link #placeInWorld(ServerWorld, BlockPos, BlockRotation, Random)}, but
+     * Same as {@link #placeInWorld(ServerWorldAccess, BlockPos, BlockRotation, Random)}, but
      * runs {@code processor} on each block-entity NBT before it's applied — useful for
      * substituting placeholder signs / chest loot tables / etc. at generation time.
      */
     @SuppressWarnings("deprecation")
-    public BlockBox placeInWorld(ServerWorld world, BlockPos origin, BlockRotation rotation,
+    public BlockBox placeInWorld(ServerWorldAccess world, BlockPos origin, BlockRotation rotation,
                                  Random random, MarkerProcessor processor) {
+        return place(world, origin, rotation, random, processor, null);
+    }
+
+    public void placeInChunk(ServerWorldAccess world, BlockPos origin, BlockRotation rotation,
+                             long seed, MarkerProcessor processor, BlockBox clip) {
+        place(world, origin, rotation, new Random(seed), processor, clip);
+    }
+
+    @SuppressWarnings("deprecation")
+    private BlockBox place(ServerWorldAccess world, BlockPos origin, BlockRotation rotation,
+                           Random random, MarkerProcessor processor, BlockBox clip) {
+        boolean clipped = clip != null;
         long t0 = System.nanoTime();
         LOG.debug("[PLACE-BEGIN] origin={} rotation={} schemSize=W{} H{} L{} paletteSize={} blockEntities={} entities={} processor={} dim={}",
                 origin, rotation, width, height, length, palette.length,
                 blockEntities.size(), entities.size(),
                 processor != null ? processor.getClass().getSimpleName() : "null",
-                world.getRegistryKey().getValue());
+                world.toServerWorld().getRegistryKey().getValue());
+
+        int rotW = rotatedWidth(rotation);
+        int rotL = rotatedLength(rotation);
+        BlockState[] groundTop = null;
+        BlockState[] groundFill = null;
+        if (clipped) {
+            groundTop = new BlockState[rotW * rotL];
+            groundFill = new BlockState[rotW * rotL];
+            Heightmap.Type floorType = world instanceof ServerWorld ? Heightmap.Type.OCEAN_FLOOR : Heightmap.Type.OCEAN_FLOOR_WG;
+            BlockPos.Mutable probe = new BlockPos.Mutable();
+            for (int dx = 0; dx < rotW; dx++) {
+                for (int dz = 0; dz < rotL; dz++) {
+                    int wx = origin.getX() + dx, wz = origin.getZ() + dz;
+                    if (wx < clip.getMinX() || wx > clip.getMaxX() || wz < clip.getMinZ() || wz > clip.getMaxZ()) continue;
+                    int gy = world.getTopY(floorType, wx, wz) - 1;
+                    BlockState top = world.getBlockState(probe.set(wx, gy, wz));
+                    if (!isGround(world, top, probe)) continue;
+                    BlockState fill = world.getBlockState(probe.set(wx, gy - 1, wz));
+                    groundTop[dx * rotL + dz] = top;
+                    groundFill[dx * rotL + dz] = isGround(world, fill, probe) ? fill : top;
+                }
+            }
+        }
 
         BlockMirror mirror = BlockMirror.NONE;
         int placed = 0;
@@ -127,11 +165,22 @@ public final class ParsedSchematic {
             for (int z = 0; z < length; z++) {
                 for (int x = 0; x < width; x++) {
                     BlockState state = stateAt(x, y, z);
-                    if (state.isAir()) { airSkipped++; continue; }
-
-                    BlockState rotated = state.rotate(rotation).mirror(mirror);
                     rotateLocal(worldPos, x, y, z, rotation);
                     worldPos.move(origin.getX(), origin.getY(), origin.getZ());
+                    if (clipped && !clip.contains(worldPos)) continue;
+                    if (state.isAir()) {
+                        if (clipped && y > 0 && !world.getBlockState(worldPos).isAir()) {
+                            world.setBlockState(worldPos, Blocks.AIR.getDefaultState(), PLACE_FLAGS);
+                        }
+                        airSkipped++;
+                        continue;
+                    }
+                    if (clipped && y <= 2) {
+                        int col = (worldPos.getX() - origin.getX()) * rotL + (worldPos.getZ() - origin.getZ());
+                        state = blendGround(state, x, y, z, groundTop[col], groundFill[col]);
+                    }
+
+                    BlockState rotated = state.rotate(rotation).mirror(mirror);
 
                     boolean ok = world.setBlockState(worldPos, rotated, PLACE_FLAGS);
                     if (!ok) {
@@ -151,10 +200,18 @@ public final class ParsedSchematic {
             }
         }
 
+        if (clipped) {
+            pourFoundation(world, origin, rotation, clip, groundFill);
+        }
+
         long tBlocksDone = System.nanoTime();
         BlockBox bbox = (placed == 0) ? null : BlockBox.create(new BlockPos(minX, minY, minZ), new BlockPos(maxX, maxY, maxZ));
         LOG.debug("[PLACE-BLOCKS-DONE] placed={} airSkipped={} bbox={} blockTimeMs={}",
                 placed, airSkipped, bbox, (tBlocksDone - t0) / 1_000_000);
+
+        if (processor != null) {
+            processor.setClip(clip, clipped ? pos -> plannedStateAt(pos, origin, rotation) : null);
+        }
 
         // Apply block entity NBT after all blocks are placed
         int beApplied = 0, beMissing = 0, beReadFail = 0, beProcReplaced = 0;
@@ -164,6 +221,20 @@ public final class ParsedSchematic {
             rotateLocal(worldPos, rel.getX(), rel.getY(), rel.getZ(), rotation);
             worldPos.move(origin.getX(), origin.getY(), origin.getZ());
             String beIdInNbt = be.data().contains("id") ? be.data().getString("id") : "?";
+            if (clipped && !clip.contains(worldPos)) {
+                if (processor != null) {
+                    NbtCompound copy = be.data().copy();
+                    copy.putInt("x", worldPos.getX());
+                    copy.putInt("y", worldPos.getY());
+                    copy.putInt("z", worldPos.getZ());
+                    try {
+                        processor.process(world, copy, worldPos.toImmutable(), random);
+                    } catch (Throwable t) {
+                        LOG.warn("[BE-PROC-FAIL] idx={} worldPos={} nbtId={} err={}", beIdx, worldPos, beIdInNbt, t.toString());
+                    }
+                }
+                continue;
+            }
             BlockEntity entity = world.getBlockEntity(worldPos);
             if (entity == null) {
                 BlockState atPos = world.getBlockState(worldPos);
@@ -178,7 +249,7 @@ public final class ParsedSchematic {
             copy.putInt("z", worldPos.getZ());
             if (processor != null) {
                 try {
-                    NbtCompound replaced = processor.process(world, copy, worldPos, random);
+                    NbtCompound replaced = processor.process(world, copy, worldPos.toImmutable(), random);
                     if (replaced != null) {
                         copy = replaced;
                         beProcReplaced++;
@@ -452,7 +523,9 @@ public final class ParsedSchematic {
             // which vanilla would discard them). Frames on a real (solid) wall,
             // or on a present-but-non-solid block (slab/anvil/leaves), are left
             // untouched — FrameKeeperEvents covers the non-solid case too.
-            if (origFacing >= 0 && tag.contains("TileX") && tag.contains("TileY") && tag.contains("TileZ")) {
+            if (origFacing >= 0 && tag.contains("TileX") && tag.contains("TileY") && tag.contains("TileZ")
+                    && (!clipped || clip.contains(new BlockPos(tag.getInt("TileX") - stepOf(rotatedFacing, 0),
+                            tag.getInt("TileY") - stepOf(rotatedFacing, 1), tag.getInt("TileZ") - stepOf(rotatedFacing, 2))))) {
                 int tx = tag.getInt("TileX"), ty = tag.getInt("TileY"), tz = tag.getInt("TileZ");
                 BlockPos attachCell = new BlockPos(tx, ty, tz);
 
@@ -494,49 +567,35 @@ public final class ParsedSchematic {
 
             final byte capturedOrigFacing = origFacing;
             try {
-                var result = net.minecraft.entity.EntityType.loadEntityWithPassengers(tag, world, e -> {
+                Entity result = net.minecraft.entity.EntityType.loadEntityWithPassengers(tag, world.toServerWorld(), e -> {
                     if (!(e instanceof net.minecraft.entity.decoration.AbstractDecorationEntity)) {
                         e.refreshPositionAndAngles(finalWorldX, finalWorldY, finalWorldZ, e.getYaw(), e.getPitch());
                     }
                     FrameKeeperEvents.markSchematicDecoration(e);
-                    boolean spawned = world.spawnEntity(e);
-                    java.util.UUID uuid = e.getUuid();
-                    LOG.debug("[ENTITY-SPAWN] '{}' type={} spawned={} uuid={} FINAL Pos=({},{},{}) blockPos={} alive={} removed={} removalReason={}",
-                            entityId, e.getType().getUntranslatedName(), spawned, uuid,
-                            e.getX(), e.getY(), e.getZ(), e.getBlockPos(),
-                            e.isAlive(), e.isRemoved(),
-                            e.getRemovalReason() == null ? "n/a" : e.getRemovalReason().toString());
-
-                    // For decoration entities (frames/paintings): immediately re-fetch from
-                    // the world's entity manager and check whether the spawn actually stuck.
-                    // If the entity was rejected by vanilla validation (canStayAttached, etc),
-                    // getEntity will return null even though spawnEntity returned true.
-                    if (spawned && e instanceof net.minecraft.entity.decoration.AbstractDecorationEntity dec) {
-                        net.minecraft.entity.Entity fetched = world.getEntity(uuid);
-                        LOG.debug("[FRAME-POSTSPAWN] '{}' uuid={} fetchedFromWorld={} dec.alive={} dec.removed={} attachedPos={} facing={}",
-                                entityId, uuid, fetched != null,
-                                dec.isAlive(), dec.isRemoved(),
-                                dec.getAttachedBlockPos(),
-                                dec.getHorizontalFacing());
-                    }
-
-                    // Structure-specific post-spawn customisation (e.g. the guild
-                    // randomises armour-stand equipment). No-op for a null processor.
-                    if (spawned && processor != null) {
-                        try {
-                            processor.processEntity(world, e, random);
-                        } catch (Throwable t) {
-                            LOG.warn("[ENTITY-PROCESS-FAIL] '{}': {}", entityId, t.toString());
-                        }
-                    }
                     return e;
                 });
-                if (result != null) {
-                    entitiesSpawned++;
-                } else {
+                if (result == null) {
                     LOG.warn("[ENTITY-SPAWN] loadEntityWithPassengers returned null for '{}' origFacing={} — id not found in registry OR vanilla validation failed (TileXYZ vs Pos distance check, canStayAttached, etc).",
                             entityId, capturedOrigFacing);
+                    continue;
                 }
+
+                // Structure-specific post-spawn customisation (e.g. the guild
+                // randomises armour-stand equipment). No-op for a null processor.
+                if (processor != null) {
+                    try {
+                        processor.processEntity(world, result, random);
+                    } catch (Throwable t) {
+                        LOG.warn("[ENTITY-PROCESS-FAIL] '{}': {}", entityId, t.toString());
+                    }
+                }
+
+                if (clipped && !clip.contains(BlockPos.ofFloored(finalWorldX, finalWorldY, finalWorldZ))) continue;
+                world.spawnEntityAndPassengers(result);
+                entitiesSpawned++;
+                LOG.debug("[ENTITY-SPAWN] '{}' type={} uuid={} FINAL Pos=({},{},{}) blockPos={}",
+                        entityId, result.getType().getUntranslatedName(), result.getUuid(),
+                        result.getX(), result.getY(), result.getZ(), result.getBlockPos());
             } catch (Throwable t) {
                 LOG.warn("[ENTITY-SPAWN-EXCEPTION] '{}' at ({},{},{}): {}", entityId, worldX, worldY, worldZ, t.toString(), t);
             }
@@ -553,6 +612,81 @@ public final class ParsedSchematic {
         LOG.debug("[PLACE-END] origin={} totalTimeMs={} bbox={} placedBlocks={} beApplied={} entSpawned={}/{}",
                 origin, (tEntDone - t0) / 1_000_000, bbox, placed, beApplied, entitiesSpawned, entities.size());
         return bbox;
+    }
+
+    private static int stepOf(byte facing, int axis) {
+        return switch (facing) {
+            case 0 -> axis == 1 ? -1 : 0;
+            case 1 -> axis == 1 ? 1 : 0;
+            case 2 -> axis == 2 ? -1 : 0;
+            case 3 -> axis == 2 ? 1 : 0;
+            case 4 -> axis == 0 ? -1 : 0;
+            case 5 -> axis == 0 ? 1 : 0;
+            default -> 0;
+        };
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean isGround(ServerWorldAccess world, BlockState state, BlockPos pos) {
+        return !state.isAir()
+                && state.getFluidState().isEmpty()
+                && !state.hasBlockEntity()
+                && !TerrainHelper.isTreeOrVegetation(state)
+                && state.isOpaqueFullCube(world, pos);
+    }
+
+    private BlockState blendGround(BlockState state, int x, int y, int z, BlockState top, BlockState fill) {
+        if (top == null) return state;
+        if (state.isOf(Blocks.GRASS_BLOCK) || state.isOf(Blocks.MYCELIUM) || state.isOf(Blocks.PODZOL)) {
+            return top;
+        }
+        if (state.isOf(Blocks.DIRT) || state.isOf(Blocks.COARSE_DIRT) || state.isOf(Blocks.ROOTED_DIRT)) {
+            boolean exposed = y + 1 >= height || stateAt(x, y + 1, z).isAir();
+            return exposed ? top : fill;
+        }
+        return state;
+    }
+
+    private void pourFoundation(ServerWorldAccess world, BlockPos origin, BlockRotation rotation,
+                                BlockBox clip, BlockState[] groundFill) {
+        int rotW = rotatedWidth(rotation);
+        int rotL = rotatedLength(rotation);
+        int floor = Math.max(world.getBottomY(), origin.getY() - 64);
+        BlockPos.Mutable cursor = new BlockPos.Mutable();
+        for (int dx = 0; dx < rotW; dx++) {
+            for (int dz = 0; dz < rotL; dz++) {
+                int wx = origin.getX() + dx, wz = origin.getZ() + dz;
+                if (wx < clip.getMinX() || wx > clip.getMaxX() || wz < clip.getMinZ() || wz > clip.getMaxZ()) continue;
+                if (plannedStateAt(cursor.set(wx, origin.getY(), wz), origin, rotation).isAir()) continue;
+                BlockState fill = groundFill[dx * rotL + dz];
+                if (fill == null) fill = Blocks.DIRT.getDefaultState();
+                cursor.set(wx, origin.getY() - 1, wz);
+                while (cursor.getY() > floor) {
+                    BlockState st = world.getBlockState(cursor);
+                    if (!st.isAir() && st.getFluidState().isEmpty() && !TerrainHelper.isWalkThroughBlock(st)) break;
+                    world.setBlockState(cursor, fill, PLACE_FLAGS);
+                    cursor.move(0, -1, 0);
+                }
+            }
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    public BlockState plannedStateAt(BlockPos pos, BlockPos origin, BlockRotation rotation) {
+        int a = pos.getX() - origin.getX();
+        int b = pos.getZ() - origin.getZ();
+        int y = pos.getY() - origin.getY();
+        int x, z;
+        switch (rotation) {
+            case CLOCKWISE_90 -> { x = b; z = (length - 1) - a; }
+            case CLOCKWISE_180 -> { x = (width - 1) - a; z = (length - 1) - b; }
+            case COUNTERCLOCKWISE_90 -> { x = (width - 1) - b; z = a; }
+            default -> { x = a; z = b; }
+        }
+        if (x < 0 || x >= width || y < 0 || y >= height || z < 0 || z >= length) {
+            return Blocks.AIR.getDefaultState();
+        }
+        return stateAt(x, y, z).rotate(rotation);
     }
 
     /** Rotate (x, y, z) inside the schematic bounds around the Y-axis. */

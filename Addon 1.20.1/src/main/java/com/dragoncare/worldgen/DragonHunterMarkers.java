@@ -20,6 +20,8 @@ import net.minecraft.registry.RegistryKey;
 import net.minecraft.registry.RegistryKeys;
 import net.minecraft.registry.entry.RegistryEntry;
 import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.math.BlockBox;
+import net.minecraft.world.ServerWorldAccess;
 import net.minecraft.state.property.Properties;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
@@ -30,6 +32,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -221,8 +224,28 @@ public final class DragonHunterMarkers implements MarkerProcessor {
     private record CellOutcome(boolean soldOut, boolean dark, int adLayoutIdx,
                                 int costLayoutIdx, int price, long seed) {}
 
+    private BlockBox clip;
+    private Function<BlockPos, BlockState> plannedState;
+
     @Override
-    public NbtCompound process(ServerWorld world, NbtCompound data, BlockPos worldPos, Random random) {
+    public void setClip(BlockBox clip, Function<BlockPos, BlockState> plannedState) {
+        this.clip = clip;
+        this.plannedState = plannedState;
+    }
+
+    private void markChest(ServerWorldAccess world, BlockPos pos) {
+        if (clip != null && !clip.contains(pos)) return;
+        ServerWorld server = world.toServerWorld();
+        BlockPos chestPos = pos.toImmutable();
+        if (world == server) {
+            DragonHunterState.get(server).markHunterChest(chestPos);
+        } else {
+            server.getServer().execute(() -> DragonHunterState.get(server).markHunterChest(chestPos));
+        }
+    }
+
+    @Override
+    public NbtCompound process(ServerWorldAccess world, NbtCompound data, BlockPos worldPos, Random random) {
         if (!data.contains("id")) return data;
         String beId = data.getString("id");
 
@@ -250,7 +273,7 @@ public final class DragonHunterMarkers implements MarkerProcessor {
                     // Drop any baked-in items so the table (or emptiness) is the sole source.
                     if (data.contains("Items")) data.remove("Items");
                     // Tag this position so the open-event listener can identify it later.
-                    DragonHunterState.get(world).markHunterChest(worldPos);
+                    markChest(world, worldPos);
                     return data;
                 }
             }
@@ -268,7 +291,7 @@ public final class DragonHunterMarkers implements MarkerProcessor {
                     data.putLong("LootTableSeed", random.nextLong());
                 }
                 if (data.contains("Items")) data.remove("Items");
-                DragonHunterState.get(world).markHunterChest(worldPos);
+                markChest(world, worldPos);
                 return data;
             }
 
@@ -285,7 +308,7 @@ public final class DragonHunterMarkers implements MarkerProcessor {
             // Drop any baked-in items so the table is the sole source.
             if (data.contains("Items")) data.remove("Items");
             // Tag this position so the open-event listener can identify it later.
-            DragonHunterState.get(world).markHunterChest(worldPos);
+            markChest(world, worldPos);
             return data;
         }
 
@@ -295,7 +318,7 @@ public final class DragonHunterMarkers implements MarkerProcessor {
             data.putString("LootTable", LOOT_TABLE_ID_GUILD_JUNK);
             data.putLong("LootTableSeed", random.nextLong());
             if (data.contains("Items")) data.remove("Items");
-            DragonHunterState.get(world).markHunterChest(worldPos);
+            markChest(world, worldPos);
             return data;
         }
 
@@ -342,7 +365,7 @@ public final class DragonHunterMarkers implements MarkerProcessor {
                 };
                 if (outcome.dark) {
                     try {
-                        spawnDragonSkull(world, worldPos, new Random(outcome.seed));
+                        spawnDragonSkull(world, worldPos, new Random(outcome.seed), clip, plannedState);
                     } catch (Throwable t) {
                         LOG.debug("Skull spawn failed at {}: {}", worldPos, t.toString());
                     }
@@ -390,7 +413,7 @@ public final class DragonHunterMarkers implements MarkerProcessor {
      * Camps are deliberately left untouched.
      */
     @Override
-    public void processEntity(ServerWorld world, Entity entity, Random random) {
+    public void processEntity(ServerWorldAccess world, Entity entity, Random random) {
         if (!isGuild) return;
         if (entity instanceof ArmorStandEntity stand) {
             randomizeArmorStand(world, stand, random);
@@ -403,7 +426,7 @@ public final class DragonHunterMarkers implements MarkerProcessor {
         }
     }
 
-    private void randomizeInvisibleItemFrame(ServerWorld world, net.minecraft.entity.decoration.ItemFrameEntity frame, Random rng) {
+    private void randomizeInvisibleItemFrame(ServerWorldAccess world, net.minecraft.entity.decoration.ItemFrameEntity frame, Random rng) {
         if (rng.nextDouble() < 0.25) {
             frame.setHeldItemStack(ItemStack.EMPTY, false);
             return;
@@ -451,7 +474,7 @@ public final class DragonHunterMarkers implements MarkerProcessor {
             Enchantments.SHARPNESS, Enchantments.SMITE, Enchantments.FIRE_ASPECT,
             Enchantments.KNOCKBACK, Enchantments.LOOTING, Enchantments.SWEEPING, Enchantments.UNBREAKING);
 
-    private static void randomizeItemFrame(ServerWorld world, net.minecraft.entity.decoration.ItemFrameEntity frame, Random rng) {
+    private static void randomizeItemFrame(ServerWorldAccess world, net.minecraft.entity.decoration.ItemFrameEntity frame, Random rng) {
         double r = rng.nextDouble();
         ItemStack stack = ItemStack.EMPTY;
 
@@ -518,7 +541,7 @@ public final class DragonHunterMarkers implements MarkerProcessor {
      * 20% empty, 30% leather, 20% chainmail, 15% iron, 13% diamond, 2% netherite.
      * Every placed piece additionally has a 20% chance to be enchanted.
      */
-    private static void randomizeArmorStand(ServerWorld world, ArmorStandEntity stand, Random rng) {
+    private static void randomizeArmorStand(ServerWorldAccess world, ArmorStandEntity stand, Random rng) {
         for (int slot = 0; slot < ARMOR_SLOTS.length; slot++) {
             double r = rng.nextDouble();
             int material;
@@ -542,7 +565,7 @@ public final class DragonHunterMarkers implements MarkerProcessor {
     }
 
     /** Apply 1-2 random vanilla armour enchantments at a random valid level. */
-    private static void applyRandomEnchantments(ServerWorld world, ItemStack stack, Random rng) {
+    private static void applyRandomEnchantments(ServerWorldAccess world, ItemStack stack, Random rng) {
         try {
             Registry<Enchantment> reg = world.getRegistryManager()
                     .getOptional(RegistryKeys.ENCHANTMENT).orElse(null);
@@ -737,8 +760,9 @@ public final class DragonHunterMarkers implements MarkerProcessor {
      * Spawn a baby dragon skull on the ground to the right of the sign (as seen by a reader).
      * "Right" is computed from the sign's facing direction.
      */
-    private static void spawnDragonSkull(ServerWorld world, BlockPos signPos, Random rng) {
-        BlockState signState = world.getBlockState(signPos);
+    private static void spawnDragonSkull(ServerWorldAccess world, BlockPos signPos, Random rng,
+                                         BlockBox clip, Function<BlockPos, BlockState> plannedState) {
+        BlockState signState = plannedState != null ? plannedState.apply(signPos) : world.getBlockState(signPos);
         Direction facing;
         if (signState.contains(Properties.HORIZONTAL_FACING)) {
             facing = signState.get(Properties.HORIZONTAL_FACING);
@@ -754,6 +778,7 @@ public final class DragonHunterMarkers implements MarkerProcessor {
         // Right side of the sign when reading it = facing.rotateYCounterclockwise()
         Direction right = facing.rotateYCounterclockwise();
         BlockPos skullPos = signPos.offset(right);
+        if (clip != null && !clip.contains(skullPos)) return;
 
         String type = SKULL_TYPES[rng.nextInt(SKULL_TYPES.length)];
 
@@ -766,15 +791,15 @@ public final class DragonHunterMarkers implements MarkerProcessor {
         float skullYaw = facing.asRotation();
         nbt.putFloat("DragonYaw", skullYaw);
 
-        EntityType.loadEntityWithPassengers(nbt, world, entity -> {
+        Entity skull = EntityType.loadEntityWithPassengers(nbt, world.toServerWorld(), entity -> {
             entity.refreshPositionAndAngles(
                     skullPos.getX() + 0.5,
                     skullPos.getY(),
                     skullPos.getZ() + 0.5,
                     skullYaw, 0f);
-            world.spawnEntity(entity);
             return entity;
         });
+        if (skull != null) world.spawnEntityAndPassengers(skull);
         LOG.debug("Spawned dark sold-out skull ({}) at {} right of sign {}", type, skullPos, signPos);
     }
 

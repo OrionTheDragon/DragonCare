@@ -1,0 +1,7 @@
+{
+  "type": "dragoncare:village_forge",
+  "biomes": "#dragoncare:has_structure/village_forge",
+  "step": "surface_structures",
+  "terrain_adaptation": "beard_thin",
+  "spawn_overrides": {}
+}

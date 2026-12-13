@@ -27,6 +27,8 @@ public class DragonCare {
         ModEffects.EFFECTS.register(modEventBus);
         ModSounds.SOUNDS.register(modEventBus);
         ModLootModifiers.SERIALIZERS.register(modEventBus);
+        com.dragoncare.worldgen.structure.ModStructures.TYPES.register(modEventBus);
+        com.dragoncare.worldgen.structure.ModStructures.PIECES.register(modEventBus);
 
         // Move registration to RegisterEvent
         modEventBus.addListener((net.minecraftforge.registries.RegisterEvent event) -> {

@@ -3,7 +3,7 @@ package com.dragoncare.worldgen;
 import com.dragoncare.DragonCare;
 import net.minecraft.block.Block;
 import net.minecraft.registry.DynamicRegistryManager;
-import net.minecraft.registry.Registry;
+import net.minecraft.registry.Registries;
 import net.minecraft.registry.RegistryKeys;
 import net.minecraft.registry.RegistryWrapper;
 import org.slf4j.Logger;
@@ -66,10 +66,11 @@ public final class AddonSchematics {
      * read-only once dynamic registries are frozen, so this is safe.</p>
      */
     public static synchronized void loadAll(DynamicRegistryManager registryManager) {
-        if (!LOADED.isEmpty()) return;
+        loadAll(registryManager.get(RegistryKeys.BLOCK).getReadOnlyWrapper());
+    }
 
-        Registry<Block> blockRegistry = registryManager.get(RegistryKeys.BLOCK);
-        RegistryWrapper<Block> blockLookup = blockRegistry.getReadOnlyWrapper();
+    private static synchronized void loadAll(RegistryWrapper<Block> blockLookup) {
+        if (!LOADED.isEmpty()) return;
 
         // Gather every file name we need to parse into one flat list.
         List<String> allNames = new ArrayList<>();
@@ -139,12 +140,16 @@ public final class AddonSchematics {
 
     /** Random schematic from a category, or {@code null} if the bucket is empty. */
     public static ParsedSchematic randomForge(Category category, Random random) {
+        String name = randomForgeName(category, random);
+        return name == null ? null : LOADED.get(name);
+    }
+
+    private static String randomForgeName(Category category, Random random) {
         List<String> names = FORGE_FILES.getOrDefault(category, Collections.emptyList());
         if (names.isEmpty()) return null;
-        List<ParsedSchematic> available = new ArrayList<>(names.size());
+        List<String> available = new ArrayList<>(names.size());
         for (String name : names) {
-            ParsedSchematic p = LOADED.get(name);
-            if (p != null) available.add(p);
+            if (LOADED.containsKey(name)) available.add(name);
         }
         if (available.isEmpty()) return null;
         return available.get(random.nextInt(available.size()));
@@ -159,16 +164,32 @@ public final class AddonSchematics {
      * </ul>
      */
     public static ParsedSchematic rollForge(Random random) {
+        String name = rollForgeName(random);
+        return name == null ? null : LOADED.get(name);
+    }
+
+    public static String rollForgeName(Random random) {
         double roll = random.nextDouble();
         if (roll < 0.02) {
-            ParsedSchematic heart = randomForge(Category.HEART, random);
+            String heart = randomForgeName(Category.HEART, random);
             if (heart != null) return heart;
         }
         if (roll < 0.10) {
-            ParsedSchematic drain = randomForge(Category.DRAIN, random);
+            String drain = randomForgeName(Category.DRAIN, random);
             if (drain != null) return drain;
         }
-        return randomForge(Category.BASIC, random);
+        return randomForgeName(Category.BASIC, random);
+    }
+
+    public static String hunterFileFor(String wood) {
+        return HUNTER_FILES.get(wood);
+    }
+
+    @SuppressWarnings("deprecation")
+    public static void ensureLoaded() {
+        if (LOADED.isEmpty()) {
+            loadAll(Registries.BLOCK.getReadOnlyWrapper());
+        }
     }
 
     private static Map<Category, List<String>> buildForgeFileTable() {

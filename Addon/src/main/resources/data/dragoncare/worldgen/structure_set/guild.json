@@ -1,0 +1,14 @@
+{
+  "structures": [
+    {
+      "structure": "dragoncare:guild",
+      "weight": 1
+    }
+  ],
+  "placement": {
+    "type": "minecraft:random_spread",
+    "spacing": 160,
+    "separation": 128,
+    "salt": 1931475163
+  }
+}

@@ -26,6 +26,8 @@ public class DragonCare {
         ModLootModifiers.SERIALIZERS.register(modEventBus);
         ModDataComponents.COMPONENTS.register(modEventBus);
         com.dragoncare.recipe.ModRecipeConditions.CONDITIONS.register(modEventBus);
+        com.dragoncare.worldgen.structure.ModStructures.TYPES.register(modEventBus);
+        com.dragoncare.worldgen.structure.ModStructures.PIECES.register(modEventBus);
 
         container.registerConfig(ModConfig.Type.COMMON, AddonConfig.SPEC);
 
