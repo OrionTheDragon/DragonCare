@@ -1,0 +1,74 @@
+name: DragonCare worldgen build check
+
+on:
+  push:
+    branches: [qa/worldgen-build-check]
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - module: Addon
+            java: '21'
+            target: NeoForge-1.21.1
+          - module: Addon 1.20.1
+            java: '17'
+            target: Forge-1.20.1
+    name: ${{ matrix.target }}
+    steps:
+      - name: Fetch public source at the diagnostic commit
+        run: |
+          git clone --depth 1 --single-branch --branch qa/worldgen-build-check https://github.com/OrionTheDragon/DragonCare.git source
+          test "$(git -C source rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Select the module JDK
+        env:
+          TARGET_JAVA: ${{ matrix.java }}
+        run: |
+          case "$TARGET_JAVA" in
+            21) jdk="$JAVA_HOME_21_X64" ;;
+            17) jdk="$JAVA_HOME_17_X64" ;;
+            *) exit 1 ;;
+          esac
+          test -x "$jdk/bin/java"
+          printf 'JAVA_HOME=%s\n' "$jdk" >> "$GITHUB_ENV"
+          printf '%s/bin\n' "$jdk" >> "$GITHUB_PATH"
+      - name: Verify Gradle wrapper bootstrap
+        working-directory: source/${{ matrix.module }}
+        run: bash ./gradlew --no-daemon --version
+      - name: Stage pinned public build dependencies
+        working-directory: source/${{ matrix.module }}
+        env:
+          TARGET_JAVA: ${{ matrix.java }}
+        run: |
+          mkdir -p libs
+          download() {
+            local url="$1" dest="libs/$2"
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 180 --retry 2 --output "$dest" "$url"
+            jar tf "$dest" > /dev/null
+          }
+          curse() {
+            local project="$1" file="$2"
+            download "https://cursemaven.com/curse/maven/$project/$file/$project-$file.jar" "$3"
+          }
+          if [ "$TARGET_JAVA" = '21' ]; then
+            curse iceandfire-ce-1040076 8147245 IceAndFireCE-2.0-beta.17-1.21.1-neoforge.jar
+            curse iceandfire-ce-1040076 8457213 iceandfire-2.1-beta.1.jar
+            curse uranus-1010827 8008516 uranus-2.4.1-1.21.1-neoforge.jar
+            curse architectury-api-419699 5786327 architectury-neoforge-13.0.8.jar
+            curse jupiter-1072905 7738312 jupiter-2.3.7-1.21.1-neoforge.jar
+            download 'https://cdn.modrinth.com/data/8BmcQJ2H/versions/tPkJmim6/geckolib-neoforge-1.21.1-4.9.2.jar' geckolib-neoforge-1.21.1-4.9.2.jar
+          else
+            curse iceandfire-ce-1040076 7717259 IceAndFireCE-1.2.5-1.20.1-forge.jar
+            curse uranus-1010827 7745532 uranus-2.2.6-bugfix.2-1.20.1-forge.jar
+            curse jupiter-1072905 7738299 jupiter-2.3.7-1.20.1-forge.jar
+          fi
+      - name: Build and run repository checks without publishing
+        working-directory: source/${{ matrix.module }}
+        run: bash ./gradlew --no-daemon build --stacktrace
